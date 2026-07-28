@@ -1,379 +1,651 @@
-# 项目 RTC 流程说明
+# 项目通话到语音播放流程说明
 
-本文档用于梳理项目中 RTC 的整体调用链路、前端负责内容、服务端负责内容，以及涉及的核心代码位置，便于快速理解和排查问题。
+本文档梳理的是项目中“前端点击通话 → 加入 RTC 房间 → 启动 AIGC 会话 → 生成语音流并播放给前端”的完整链路，并标出每一步的关键代码位置，方便快速理解和排查问题。
 
-## 1. 总体流程
+## 1. 整体链路概览
 
-项目的 RTC/AIGC 主链路可以概括为：
+从用户点击“通话”开始，整个链路可以拆成 6 段：
 
-1. 前端进入主页面后，请求服务端 `/getScenes`。
-2. 服务端读取场景配置，返回场景信息、RTC 进房信息和 Token。
-3. 前端根据场景配置展示 UI，并在用户点击“通话”后进入房间。
-4. 前端通过 RTC Web SDK 加入房间，完成麦克风/摄像头/屏幕等设备控制。
-5. 前端调用服务端 `/proxy`，由服务端代签并转发 `StartVoiceChat` / `StopVoiceChat` 到火山 RTC OpenAPI。
-6. RTC 在会话过程中把用户语音转写、回调到服务端的 LLM 接口。
-7. 服务端在回调中执行 RAG 检索与 LLM 流式生成，再把结果以 SSE 流返回给 RTC。
-8. RTC/TTS 继续把回答播报给用户，形成完整的 AIGC 对话链路。
+1. 前端先从服务端拉取场景配置和 RTC 配置。
+2. 用户点击“通话”后，前端初始化 RTC 引擎并加入房间。
+3. 前端打开麦克风并开始发布音频流。
+4. 前端通过服务端代理接口启动 VoiceChat/AIGC 会话。
+5. RTC 平台把用户语音转写后回调服务端，服务端再把问题送入大模型链路。
+6. 服务端把大模型回答流式返回给 RTC，RTC 再通过 TTS 生成语音流并播放给前端。
 
-### 时序概览
+### 一句话版时序
 
 ```text
-前端启动
+页面加载
   ↓
-请求 /getScenes
-  ↓
-服务端返回 scene + rtc 配置
+getScenes 获取场景配置
   ↓
 用户点击“通话”
   ↓
-前端 join RTC 房间
+createEngine + joinRoom
   ↓
-调用 /proxy?Action=StartVoiceChat
+startAudioCapture + publishStream
   ↓
-服务端签名后转发到火山 RTC OpenAPI
+StartVoiceChat 启动智能体
   ↓
-RTC 语音识别 / 回调 / 大模型生成 / TTS 播报
+ASR 转写用户语音
   ↓
-用户结束对话
+服务端 LLM / RAG 流式生成
   ↓
-调用 /proxy?Action=StopVoiceChat
+TTS 合成语音
   ↓
-服务端签名后转发结束任务
+RTC 播放到前端
 ```
 
 ---
 
-## 2. 前端做了什么
+## 2. 前端入口：点击“通话”是怎么触发的
 
-前端主要负责三件事：
+### 2.1 入口按钮
 
-- 拉取场景和 RTC 配置
-- 通过 RTC Web SDK 加入/离开房间
-- 控制音频、视频、屏幕、AIGC 开关等交互
+通话按钮本身在待机页里，负责接收用户点击。
 
-### 2.1 获取场景配置
+关键代码：
 
-入口在 `src/pages/MainPage/index.tsx`。
+```12:27:F:/code/ai_agent/ark_aigc_demo/src/pages/MainPage/MainArea/Antechamber/InvokeButton/index.tsx
+function InvokeButton(props: IInvokeButtonProps) {
+  const { loading, className, ...rest } = props;
 
-页面加载后会调用 `Apis.Basic.getScenes()`，拿到后端返回的场景列表，并写入 Redux：
+  return (
+    <div className={`${style.wrapper} ${loading ? '' : style.cursor} ${className}`} {...rest}>
+      <div className={style.btn}>
+        <img src={CallButtonSVG} alt="call" />
+        {loading ? (
+          <Loading className={style.icon} />
+        ) : (
+          <img src={PhoneSVG} className={style.icon} alt="phone" />
+        )}
+      </div>
+      <div className={style.text}>{loading ? '连接中' : '通话'}</div>
+    </div>
+  );
+}
+```
 
-- 当前选中的场景 `scene`
-- 场景配置表 `sceneConfigMap`
-- RTC 配置表 `rtcConfigMap`
+### 2.2 点击后触发加入流程
 
-核心作用：
+点击按钮后，`Antechamber` 里执行 `handleJoinRoom()`，这一步会先更新界面状态，然后调用 `dispatchJoin()` 开始真正的 RTC 接入。
 
-- 让前端知道当前可用哪些场景
-- 拿到每个场景对应的 `RoomId`、`UserId`、`Token`
-- 初始化后续进入房间所需的配置
+关键代码：
 
-### 2.2 展示主界面和入口按钮
+```11:31:F:/code/ai_agent/ark_aigc_demo/src/pages/MainPage/MainArea/Antechamber/index.tsx
+function Antechamber() {
+  const dispatch = useDispatch();
+  const [joining, dispatchJoin] = useJoin();
+  const { isScreenMode, isAvatarScene } = useScene();
 
-入口组件在 `src/pages/MainPage/MainArea/index.tsx`，根据是否已加入房间切换：
+  const handleJoinRoom = () => {
+    dispatch(updateFullScreen({ isFullScreen: !isMobile() && !isScreenMode && !isAvatarScene })); // 初始化
+    dispatch(updateShowSubtitle({ isShowSubtitle: !isAvatarScene }));
 
-- 未进房：显示 `Antechamber`
-- 已进房：显示 `Room`
+    if (!joining) {
 
-`src/pages/MainPage/MainArea/Antechamber/index.tsx` 中的“通话”按钮负责触发加入流程。
+      // 开启RTC服务，你进来，Ai进来，开始通话
+      dispatchJoin();
+    }
+  };
+```
 
-### 2.3 加入房间与启动 AIGC
+这里可以把它理解成“通话总开关”：
 
-核心逻辑在 `src/lib/useCommon.ts` 的 `useJoin`。
-
-用户点击通话后会执行：
-
-1. `RtcClient.createEngine()` 创建 RTC 引擎
-2. `RtcClient.addEventListeners(...)` 绑定事件
-3. `RtcClient.joinRoom()` 进入 RTC 房间
-4. `RtcClient.getDevices()` 获取设备并申请权限
-5. `switchMic()` 打开麦克风并发布音频流
-6. `RtcClient.startAgent(sceneId)` 启动 AIGC 对话能力
-
-### 2.4 设备控制
-
-仍然在 `src/lib/useCommon.ts` 中完成：
-
-- `switchMic()`：控制麦克风开关和音频发布
-- `switchCamera()`：控制摄像头开关和视频发布
-- `switchScreenCapture()`：控制屏幕共享开关
-
-底层能力由 `src/lib/RtcClient.ts` 封装的 RTC SDK 提供。
-
-### 2.5 调用开始/停止对话接口
-
-`src/lib/RtcClient.ts` 中：
-
-- `startAgent(scene)` 会调用 `Apis.VoiceChat.StartVoiceChat({ SceneID: scene })`
-- `stopAgent(scene)` 会调用 `Apis.VoiceChat.StopVoiceChat({ SceneID: scene })`
-
-也就是说，前端不会直接调用火山 RTC OpenAPI，而是先请求自己的服务端，由服务端完成签名和转发。
+- UI 切换到房间态
+- 启动 RTC 连接流程
 
 ---
 
-## 3. 服务端做了什么
+## 3. 前端如何拿到房间和语音会话所需配置
 
-服务端主要负责三类工作：
+前端并不是手写房间号、用户 ID、Token，而是先从后端拉场景配置。
 
-- 下发场景和 Token
-- 代签并转发 RTC OpenAPI
-- 处理 LLM 回调和知识库检索
+### 3.1 API 定义
 
-### 3.1 场景下发与 Token 生成
+关键代码：
 
-核心接口是 `server_python/main.py` 中的 `/getScenes`。
+```1:22:F:/code/ai_agent/ark_aigc_demo/src/app/api.ts
+export const BasicAPIs = [
+  {
+    action: 'getScenes',
+    apiPath: '/getScenes',
+    method: 'post',
+  },
+] as const;
 
-这个接口会：
+export const AigcAPIs = [
+  {
+    action: 'StartVoiceChat',
+    apiPath: '/proxy',
+    method: 'post',
+  },
+  {
+    action: 'StopVoiceChat',
+    apiPath: '/proxy',
+    method: 'post',
+  },
+] as const;
+```
 
-1. 读取 `./scenes` 目录下的 JSON 配置
-2. 读取每个场景的 `SceneConfig`、`RTCConfig`、`VoiceChat`
-3. 如果 `RoomId / UserId / Token` 未配置，则自动生成
-4. 使用 `AppId + AppKey + RoomId + UserId` 签发 RTC Token
-5. 移除敏感字段 `AppKey`
-6. 返回前端可直接消费的场景数组
+### 3.2 API 挂载
 
-这一步的意义是：
+关键代码：
 
-- 前端可以直接拿到可进房参数
-- `AppKey` 不暴露给浏览器
-- 场景统一由服务端管理
+```1:13:F:/code/ai_agent/ark_aigc_demo/src/app/index.ts
+import { AigcAPIs, BasicAPIs } from './api';
+import { generateAPIs } from './base';
 
-### 3.2 RTC OpenAPI 代理
+const VoiceChat = generateAPIs(AigcAPIs);
+const Basic = generateAPIs(BasicAPIs);
 
-核心接口是 `server_python/main.py` 中的 `/proxy`。
+export default {
+  VoiceChat,
+  Basic,
+};
+```
 
-它会根据请求里的 `Action` 分支处理：
+### 3.3 服务端生成场景和 RTC 参数
 
-#### `StartVoiceChat`
+服务端 `/getScenes` 会读取 `Server/scenes/*.json`，并在必要时自动生成 `RoomId`、`UserId` 和 `Token`，再返回给前端。
 
-- 从场景配置中读取 `VoiceChat`
-- 组装请求体
-- 检查 `AppId / RoomId / TaskId` 等必要参数
-- 使用 `Signer` 生成鉴权头
-- 请求火山 RTC OpenAPI
+关键代码：
 
-#### `StopVoiceChat`
+```39:72:F:/code/ai_agent/ark_aigc_demo/Server/app.js
+    wrapper({
+      ctx,
+      apiName: 'getScenes',
+      logic: () => {
+      const scenes = Object.keys(Scenes).map((scene) => {
+        const { SceneConfig, RTCConfig = {}, VoiceChat } = Scenes[scene];
+        const { AppId, RoomId, UserId, AppKey, Token } = RTCConfig;
+        assert(AppId, `${scene} 场景的 RTCConfig.AppId 不能为空`);
+        if (AppId && (!Token || !UserId || !RoomId)) {
+          RTCConfig.RoomId = VoiceChat.RoomId = RoomId || uuid.v4();
+          RTCConfig.UserId = VoiceChat.AgentConfig.TargetUserId[0] = UserId || uuid.v4();
 
-- 读取当前场景对应的 `AppId / RoomId / TaskId`
-- 重新签名并调用火山 RTC OpenAPI
-- 结束对话任务
+          assert(AppKey, `自动生成 Token 时, ${scene} 场景的 AppKey 不可为空`);
+          const key = new TokenManager.AccessToken(AppId, AppKey, RTCConfig.RoomId, RTCConfig.UserId);
+          key.addPrivilege(Privileges.PrivSubscribeStream, 0);
+          key.addPrivilege(Privileges.PrivPublishStream, 0);
+          key.expireTime(Math.floor(new Date() / 1000) + (24 * 3600));
+          RTCConfig.Token = key.serialize();
+        }
+```
 
-### 3.3 LLM 回调与流式输出
+这一步的作用是：
 
-服务端在 `server_python/main.py` 中定义了 `/api/chat_callback`。
-
-当 RTC 把用户发言转成文本后，会调用这个接口。流程如下：
-
-1. 接收 RTC 回调数据
-2. 检查最后一条消息是否为用户发言
-3. 调用 `rag_service.retrieve(...)` 做知识库检索
-4. 调用 `llm_service.chat_stream(...)` 生成回答
-5. 将结果封装为 SSE 流返回给 RTC
-
-这部分代码决定了：
-
-- 用户问题如何进入大模型
-- 检索到的知识如何影响回答
-- 回答如何流式输出给 RTC/TTS
+- 前端不需要关心鉴权细节
+- 后端统一生成可用于进房的 RTC Token
+- 同时把场景特性也一起带给前端（例如 `isAvatarScene`、`isScreenMode`）
 
 ---
 
-## 4. 核心代码位置
+## 4. 前端加入 RTC 房间
 
-### 4.1 前端核心代码
+真正的 RTC 接入流程在 `useJoin()` 里。
 
-- `src/pages/MainPage/index.tsx`
+### 4.1 加入前先检查浏览器能力
 
-  - 页面初始化
-  - 请求 `/getScenes`
-  - 写入场景与 RTC 配置到状态管理
+关键代码：
 
-- `src/pages/MainPage/MainArea/index.tsx`
+```86:113:F:/code/ai_agent/ark_aigc_demo/src/lib/useCommon.ts
+  async function disPatchJoin(): Promise<boolean | undefined> {
+    if (joining) {
+      return;
+    }
 
-  - 根据是否进房切换页面内容
+    const isSupported = await VERTC.isSupported();
+    if (!isSupported) {
+      Modal.error({
+        title: '不支持 RTC',
+        content: '您的浏览器可能不支持 RTC 功能，请尝试更换浏览器或升级浏览器后再重试。',
+      });
+      return;
+    }
+
+    setJoining(true);
+
+    /** 1. Create RTC Engine */
+    await RtcClient.createEngine();
+
+    /** 2.1 Set events callbacks */
+    RtcClient.addEventListeners(listeners);
+
+    /** 2.2 RTC starting to join room */
+    await RtcClient.joinRoom();
+```
+
+### 4.2 RTC 引擎创建与房间加入
+
+`RtcClient.createEngine()` 会创建 RTC 实例；`RtcClient.joinRoom()` 会用 `app_id / room_id / user_id / token` 加入房间。
+
+关键代码：
+
+```39:77:F:/code/ai_agent/ark_aigc_demo/src/lib/RtcClient.ts
+  createEngine = async () => {
+    this.engine = VERTC.createEngine(this.basicInfo.app_id);
+    try {
+      const AIAnsExtension = new RTCAIAnsExtension();
+      await this.engine.registerExtension(AIAnsExtension);
+      AIAnsExtension.enable();
+    } catch (error) {
+      console.warn(
+        `当前环境不支持 AI 降噪, 此错误可忽略, 不影响实际使用, e: ${(error as any).message}`
+      );
+    }
+  };
+
+  joinRoom = () => {
+    console.log(' ------ userJoinRoom\n', `roomId: ${this.basicInfo.room_id}\n`, `uid: ${this.basicInfo.user_id}`);
+    console.log(' ------ joinRoom\n', `token: ${this.basicInfo.token}\n`, `roomId: ${this.basicInfo.room_id}\n`, `uid: ${this.basicInfo.user_id}`);
+    return this.engine.joinRoom(
+      this.basicInfo.token!,
+      `${this.basicInfo.room_id!}`,
+      {
+        userId: this.basicInfo.user_id!,
+        extraInfo: JSON.stringify({
+          call_scene: 'RTC-AIGC',
+          user_name: this.basicInfo.user_id,
+          user_id: this.basicInfo.user_id,
+        }),
+      },
+      {
+        isAutoPublish: true,
+        isAutoSubscribeAudio: true,
+        roomProfileType: RoomProfileType.chat,
+      }
+    );
+  };
+```
+
+### 4.3 关键点
+
+这里有几个很重要的默认行为：
+
+- `isAutoPublish: true`：进房后自动发布本地流
+- `isAutoSubscribeAudio: true`：自动订阅远端音频
+- `roomProfileType: chat`：按聊天场景配置房间模式
+
+这意味着前端一旦进房，就已经在为“和 AI 实时通话”做准备了。
+
+---
+
+## 5. 前端如何打开麦克风并发布音频流
+
+加入房间后，`useJoin()` 会检查设备权限，如果有麦克风权限，就自动开启麦克风。
+
+关键代码：
+
+```113:146:F:/code/ai_agent/ark_aigc_demo/src/lib/useCommon.ts
+    const mediaDevices = await RtcClient.getDevices({
+      audio: true,
+      video: false,
+    });
+
+    dispatch(
+      localJoinRoom({
+        roomId: RtcClient.basicInfo.room_id,
+        user: {
+          username: RtcClient.basicInfo.user_id,
+          userId: RtcClient.basicInfo.user_id,
+        },
+      })
+    );
+
+    setJoining(false);
+
+    if (devicePermissions.audio) {
+      try {
+        await switchMic();
+      } catch (e) {
+        logger.debug('No permission for mic');
+      }
+    }
+
+    handleAIGCModeStart();
+```
+
+### 5.1 麦克风开关的实际动作
+
+`switchMic()` 里做了三件事：
+
+1. 发布或取消发布音频流
+2. 启动或停止音频采集
+3. 更新本地状态
+
+关键代码：
+
+```57:83:F:/code/ai_agent/ark_aigc_demo/src/lib/useCommon.ts
+  const switchMic = async (controlPublish = true) => {
+    if (controlPublish) {
+      await (!isAudioPublished
+        ? RtcClient.publishStream(MediaType.AUDIO)
+        : RtcClient.unpublishStream(MediaType.AUDIO));
+    }
+    queryDevices(MediaType.AUDIO);
+    await (!isAudioPublished ? RtcClient.startAudioCapture() : RtcClient.stopAudioCapture());
+    dispatch(
+      updateLocalUser({
+        publishAudio: !isAudioPublished,
+      })
+    );
+  };
+```
+
+对应到底层 RTC 能力：
+
+- `startAudioCapture()`：采集麦克风
+- `publishStream(MediaType.AUDIO)`：把麦克风音频发到房间里
+
+关键代码：
+
+```120:156:F:/code/ai_agent/ark_aigc_demo/src/lib/RtcClient.ts
+  startAudioCapture = async (mic?: string) => {
+    await this.engine.startAudioCapture(mic || this._audioCaptureDevice);
+  };
+
+  stopAudioCapture = async () => {
+    await this.engine.stopAudioCapture();
+  };
+
+  publishStream = (mediaType: MediaType) => {
+    // RTC你准备开始听完说话
+    console.log('publishStream 我说话了。。。', mediaType);
+
+    this.engine.publishStream(mediaType);
+  };
+```
+
+也就是说，用户的语音先进入 RTC 房间，后续才有机会被 ASR 转写。
+
+---
+
+## 6. 前端如何启动 AIGC / VoiceChat 会话
+
+这一步是“真正开始 AI 说话”的开关。
+
+### 6.1 启动会话逻辑
+
+`useJoin()` 里在进房完成后调用 `handleAIGCModeStart()`。
+
+关键代码：
+
+```150:163:F:/code/ai_agent/ark_aigc_demo/src/lib/useCommon.ts
+  const handleAIGCModeStart = async () => {
+    if (room.isAIGCEnable) {
+      await RtcClient.stopAgent(id);
+      dispatch(clearCurrentMsg());
+      await RtcClient.startAgent(id);
+    } else {
+      await RtcClient.startAgent(id);
+    }
+    dispatch(updateAIGCState({ isAIGCEnable: true }));
+  };
+```
+
+### 6.2 startAgent 调服务端代理接口
+
+`RtcClient.startAgent()` 不直接访问 RTC OpenAPI，而是调用前端自己的 `Apis.VoiceChat.StartVoiceChat()`，也就是 `/proxy`。
+
+关键代码：
+
+```228:248:F:/code/ai_agent/ark_aigc_demo/src/lib/RtcClient.ts
+  startAgent = async (scene: string) => {
+    if (this.audioBotEnabled) {
+      await this.stopAgent(scene);
+    }
+    await Apis.VoiceChat.StartVoiceChat({
+      SceneID: scene,
+    });
+    this.audioBotEnabled = true;
+    this.audioBotStartTime = Date.now();
+  };
+
+  stopAgent = async (scene: string) => {
+    if (this.audioBotEnabled || sessionStorage.getItem('audioBotEnabled')) {
+      await Apis.VoiceChat.StopVoiceChat({
+        SceneID: scene,
+      });
+      this.audioBotStartTime = 0;
+      sessionStorage.removeItem('audioBotEnabled');
+    }
+    this.audioBotEnabled = false;
+  };
+```
+
+### 6.3 服务端代理如何转发
+
+服务端在 `app.js` 中根据 `Action` 判断是启动还是停止会话，并从场景 JSON 里取出 `VoiceChat` 配置，最终转发到火山 RTC OpenAPI。
+
+关键代码：
+
+```1:58:F:/code/ai_agent/ark_aigc_demo/Server/app.js
+app.use(async ctx => {
+  /**
+   * @brief 代理 AIGC 的 OpenAPI 请求
+   */
+  await wrapper({
+    ctx,
+    apiName: 'proxy',
+    containResponseMetadata: false,
+    logic: async () => {
+      const { Action, Version = '2024-12-01' } = ctx.query || {};
+      assert(Action, 'Action 不能为空');
+      assert(Version, 'Version 不能为空');
+
+      const { SceneID } = ctx.request.body;
+
+      assert(SceneID, 'SceneID 不能为空, SceneID 用于指定场景的 JSON');
+
+      const JSONData = Scenes[SceneID];
+      assert(JSONData, `${SceneID} 不存在, 请先在 Server/scenes 下定义该场景的 JSON.`);
+
+      const { VoiceChat = {}, AccountConfig = {} } = JSONData;
+      assert(AccountConfig.accessKeyId, 'AccountConfig.accessKeyId 不能为空');
+      assert(AccountConfig.secretKey, 'AccountConfig.secretKey 不能为空');
+
+      let body = {};
+      switch(Action) {
+        case 'StartVoiceChat':
+          body = VoiceChat;
+          break;
+```
+
+所以“点击通话”后，前端其实是先完成进房，再通过 `/proxy?Action=StartVoiceChat` 开启 AIGC 语音会话。
+
+---
+
+## 7. 语音流是怎么生成并播放给前端的
+
+这一段是整个链路的核心。
+
+### 7.1 场景配置里定义了 ASR / TTS / LLM
+
+关键配置在 `Server/scenes/Custom.json` 里。
+
+```15:60:F:/code/ai_agent/ark_aigc_demo/Server/scenes/Custom.json
+  "VoiceChat": {
+    "AppId": "6a60b86f7aed8501772ba442",
+    "RoomId": "room_1",
+    "TaskId": "5555",
+    "AgentConfig": {
+      "TargetUserId": [
+        "user1"
+      ],
+      "WelcomeMessage": "你好，我是李白，有什么需要帮忙的吗？",
+      "UserId": "agent1",
+      "EnableConversationStateCallback": true
+    },
+    "Config": {
+      "ASRConfig": {
+        "Provider": "volcano",
+        "ProviderParams": {
+          "Mode": "smallmodel",
+          "AppId": "6a60b86f7aed8501772ba442",
+          "Cluster": "volcengine_streaming_common"
+        }
+      },
+      "TTSConfig": {
+        "Provider": "volcano",
+        "ProviderParams": {
+          "app": {
+            "appid": "6a60b86f7aed8501772ba442",
+            "cluster": "volcano_tts"
+          },
+```
+
+这里的配置说明：
+
+- `ASRConfig`：用户说话后做语音转文字
+- `LLMConfig`：把识别后的文本送去大模型生成回复
+- `TTSConfig`：把回复文本合成语音流
+- `AgentConfig.TargetUserId`：指定这个智能体和谁对话
+
+### 7.2 服务端只是“发起会话”，真正的语音流生成在平台侧
+
+`StartVoiceChat` 请求发出后，RTC 平台会在内部完成：
+
+1. 收到用户麦克风音频
+2. ASR 转写成文本
+3. 回调到后端/平台编排的 LLM 链路
+4. 大模型生成回答
+5. TTS 合成音频流
+6. 音频流在 RTC 房间中作为远端流播放给前端
+
+这也是为什么前端只需要：
+
+- 加入房间
+- 开麦并发布音频
+- 订阅远端音频
+
+### 7.3 前端如何播放语音流
+
+前端不需要自己手动把文本转成语音，RTC SDK 会把远端音频流播放出来。只要订阅成功，就能听到 AI 的声音。
+
+关键代码中，房间加入时开启了自动订阅音频：
+
+```67:76:F:/code/ai_agent/ark_aigc_demo/src/lib/RtcClient.ts
+      {
+        isAutoPublish: true,
+        isAutoSubscribeAudio: true,
+        roomProfileType: RoomProfileType.chat,
+      }
+    );
+  };
+```
+
+也就是说，AI 生成的语音流会作为 RTC 房间里的远端音频被播放出来。
+
+### 7.4 前端如何感知 AI 正在说话
+
+`AudioController` 会根据麦克风音量和当前状态展示“请开始说话 / 点此打断”等交互。
+
+关键代码：
+
+```12:41:F:/code/ai_agent/ark_aigc_demo/src/pages/MainPage/MainArea/Room/AudioController.tsx
+function AudioController(props: React.HTMLAttributes<HTMLDivElement>) {
+  const { className, ...rest } = props;
+  const dispatch = useDispatch();
+  const { isInterruptMode, botName } = useScene();
+  const room = useSelector((state: RootState) => state.room);
+  const volume = room.localUser.audioPropertiesInfo?.linearVolume || 0;
+  const { isAudioPublished } = useDeviceState();
+  const { isAITalking } = room;
+  const isAIReady = room.msgHistory.length > 0;
+  const isLoading = volume >= THRESHOLD_VOLUME && isAudioPublished;
+```
+
+这部分主要是体验层：
+
+- 提示用户当前是可说话状态还是 AI 播放状态
+- 支持中断 AI
+
+---
+
+## 8. 结束通话时怎么收尾
+
+用户离开时，前端会停止麦克风/屏幕/摄像头采集，停止 AIGC 会话，并离开房间。
+
+关键代码：
+
+```166:179:F:/code/ai_agent/ark_aigc_demo/src/lib/useCommon.ts
+export const useLeave = () => {
+  const dispatch = useDispatch();
+  const { id } = useScene();
+  const idRef = useRef(id);
+  idRef.current = id;
+
+  return async function () {
+    await Promise.all([
+      RtcClient.stopAudioCapture,
+      RtcClient.stopScreenCapture,
+      RtcClient.stopVideoCapture,
+    ]);
+    await RtcClient.stopAgent(idRef.current);
+    await RtcClient.leaveRoom();
+```
+
+这一步对应的后端代理是 `StopVoiceChat`，同样由 `/proxy` 转发。
+
+---
+
+## 9. 关键代码索引
+
+### 前端入口
 
 - `src/pages/MainPage/MainArea/Antechamber/index.tsx`
+- `src/pages/MainPage/MainArea/Antechamber/InvokeButton/index.tsx`
 
-  - 通话入口按钮
-  - 触发加入房间
+### 进房与设备控制
 
 - `src/lib/useCommon.ts`
-
-  - `useJoin()`：完整进房流程
-  - `useLeave()`：退出房间流程
-  - `useDeviceState()`：设备控制
-
 - `src/lib/RtcClient.ts`
 
-  - RTC SDK 封装
-  - `joinRoom()` / `leaveRoom()`
-  - `startAgent()` / `stopAgent()`
-  - `startAudioCapture()` / `startVideoCapture()` / `startScreenCapture()`
+### VoiceChat API 定义
 
 - `src/app/api.ts`
-  - API 路由定义
-  - `getScenes` 对应 `/getScenes`
-  - `StartVoiceChat` / `StopVoiceChat` 对应 `/proxy`
+- `src/app/index.ts`
 
-### 4.2 服务端核心代码
+### 房间页和语音体验
 
-- `server_python/main.py`
+- `src/pages/MainPage/MainArea/Room/index.tsx`
+- `src/pages/MainPage/MainArea/Room/AudioController.tsx`
 
-  - `/getScenes`
-  - `/proxy`
-  - `/api/chat_callback`
-  - `/debug/chat`
-  - `/debug/rag`
+### 服务端场景与代理
 
-- `server_python/token_builder.py`
-
-  - RTC Token 生成
-
-- `server_python/utils.py`
-
-  - 读取配置、校验参数、响应包装、签名相关工具
-
-- `rag_llm_server/main.py`
-
-  - 另一套基于 FastAPI 的服务实现，包含相似的场景下发、代理和回调逻辑
-
-- `rag_llm_server/services/llm_service.py`
-
-  - LLM 调用与流式输出
-
-- `rag_llm_server/services/rag_service.py`
-
-  - 知识库检索
-
-- `rag_llm_server/services/token_build.py`
-
-  - Token 构建逻辑
-
-- `rag_llm_server/services/utils.py`
-  - 签名工具
-
----
-
-## 5. 前端流程详解
-
-### 5.1 初始化流程
-
-前端页面进入后：
-
-1. 触发 `getScenes()`
-2. 服务端返回场景配置与 RTC 配置
-3. 前端将数据写入 Redux
-4. 页面按场景状态渲染 UI
-
-### 5.2 进房流程
-
-用户点击“通话”按钮后：
-
-1. `Antechamber` 触发 `dispatchJoin()`
-2. `useJoin()` 里创建 RTC 引擎
-3. 注册事件监听
-4. 调用 `joinRoom()` 加入 RTC 房间
-5. 读取麦克风设备并授权
-6. 打开麦克风并发布音频流
-7. 调用 `startAgent(sceneId)` 启动 AIGC
-
-### 5.3 离开流程
-
-离开房间时：
-
-1. 关闭麦克风/摄像头/屏幕共享
-2. 调用 `stopAgent(sceneId)` 结束 AIGC 任务
-3. 调用 `leaveRoom()` 退出 RTC 房间
-4. 清理本地状态
-
----
-
-## 6. 服务端流程详解
-
-### 6.1 `/getScenes`
-
-服务端负责：
-
-- 遍历场景 JSON
-- 自动补齐 `RoomId / UserId / Token`
-- 生成前端展示所需字段
-- 屏蔽 `AppKey`
-
-输出给前端的数据一般包含：
-
-- `scene.id`
-- `scene.botName`
-- `scene.isInterruptMode`
-- `scene.isVision`
-- `scene.isScreenMode`
-- `scene.isAvatarScene`
-- `rtc.AppId`
-- `rtc.RoomId`
-- `rtc.UserId`
-- `rtc.Token`
-
-### 6.2 `/proxy`
-
-服务端负责：
-
-- 校验 `Action`、`Version`、`SceneID`
-- 根据场景读取 `VoiceChat`
-- 构造 OpenAPI 请求体
-- 使用 `Signer` 签名
-- 调用火山 RTC OpenAPI
-- 返回结果给前端
-
-### 6.3 `/api/chat_callback`
-
-服务端负责：
-
-- 接收 RTC 传来的消息
-- 判断是否为用户主动发言
-- 检索知识库
-- 调用 LLM 流式生成
-- 按 SSE 协议返回给 RTC
-
----
-
-## 7. 相关配置文件
-
-### 场景配置
-
+- `Server/app.js`
 - `Server/scenes/Custom.json`
-
-这里通常定义：
-
-- `SceneConfig`
-- `AccountConfig`
-- `RTCConfig`
-- `VoiceChat`
-
-它是整个 RTC 流程的配置源头。
-
-### 前端 API 配置
-
-- `src/app/api.ts`
-
-定义了前端请求服务端的接口路径。
+- `Server/token.js`
 
 ---
 
-## 8. 排查 RTC 问题时的优先检查项
+## 10. 可以把链路理解成什么
 
-1. `getScenes` 是否返回了正确的 `AppId / RoomId / UserId / Token`
-2. `RoomId`、`UserId` 和 Token 是否匹配
-3. `AppKey` 是否正确，Token 是否签发成功
-4. `/proxy` 是否成功调用到了火山 RTC OpenAPI
-5. `StartVoiceChat` 的场景 JSON 是否完整
-6. `/api/chat_callback` 是否能收到 RTC 回调
-7. `rag_service` 和 `llm_service` 是否正常返回
-8. 浏览器麦克风/摄像头权限是否已授权
+这个项目不是“前端自己做语音合成”，而是：
+
+- 前端负责：点击通话、进房、开麦、订阅音频、展示状态
+- 服务端负责：场景配置、Token、代理启动/停止 VoiceChat
+- 平台负责：ASR → LLM → TTS → 语音流回放
+
+最终用户听到的“AI 语音”，是 RTC 平台在会话链路中生成并通过房间远端音频播放出来的。
 
 ---
 
-## 9. 一句话总结
+## 11. 排查问题时建议先看哪里
 
-这个项目的 RTC 链路本质上是：
+1. `Server/scenes/Custom.json` 里的 `VoiceChat`、`ASRConfig`、`TTSConfig`、`LLMConfig` 是否完整。
+2. `Server/app.js` 里 `/proxy` 有没有成功收到 `StartVoiceChat` 请求。
+3. `src/lib/useCommon.ts` 里 `dispatchJoin()` 是否成功执行到 `startAgent()`。
+4. `src/lib/RtcClient.ts` 里 `joinRoom()` 的 `token / room_id / user_id` 是否正确。
+5. 浏览器麦克风权限是否正常。
+6. 房间是否已经自动订阅远端音频。
 
-**前端负责“进房 + 设备 + 交互”，服务端负责“场景 + 签名 + 回调 + LLM 编排”，火山 RTC 负责“音视频、AIGC 和实时对话能力”。**
+---
 
-如果你想继续深入，我也可以把这份文档再补成一版更适合交付的“架构说明图 + 接口表格版”。
+## 12. 结论
+
+从“前端点击通话”到“语音流在前端播放”，核心链路是：
+
+**前端点击按钮 → 加入 RTC 房间 → 开麦并发布音频 → 调用服务端 `/proxy` 启动 `StartVoiceChat` → RTC 平台完成 ASR/LLM/TTS → 语音流作为远端音频回到前端播放。**

@@ -60,7 +60,7 @@ async def get_scenes(request: Request):
                     "scene": {
                         # --- 补全的核心字段 ---
                         "id": "Custom",  # 建议改为 Custom，通常前端会根据这个 ID 做特殊处理
-                        "name": "自定义助手",
+                        "name": "李白",
                         "botName": "AiAgent",
                         "icon": "https://lf3-rtc-demo.volccdn.com/obj/rtc-aigc-assets/DoubaoAvatar.png",  # 补全图标
                         # --- 功能开关 ---
@@ -107,7 +107,7 @@ async def proxy(request: Request):
 
     # --- 开始硬编码数据 ---
     # 注意：这里的 AppId, RoomId, UserId, Token 必须与你提供的 JSON 完全一致
-    target_app_id = "6933e1446a6de10173e1e306"
+    target_app_id = settings.RTC_APP_ID
     target_room_id = "ChatRoom01"
     target_user_id = "Huoshan01"
 
@@ -130,14 +130,14 @@ async def proxy(request: Request):
                     "Provider": "volcano",
                     "ProviderParams": {
                         "Mode": "smallmodel",
-                        "AppId": "7077298582",
+                        "AppId": "6a60b86f7aed8501772ba442",
                         "Cluster": "volcengine_streaming_common",
                     },
                 },
                 "TTSConfig": {
                     "Provider": "volcano",
                     "ProviderParams": {
-                        "app": {"appid": "7077298582", "cluster": "volcano_tts"},
+                        "app": {"appid": "6a60b86f7aed8501772ba442", "cluster": "volcano_tts"},
                         "audio": {
                             "voice_type": "BV001_streaming",
                             "speed_ratio": 1,

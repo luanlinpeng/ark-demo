@@ -114,11 +114,10 @@ export const useMessageHandler = () => {
       /** debounce 记录用户输入文字 */
       if (data) {
         const { text: msg, definite, userId: user, paragraph } = data;
-        const isAudioEnable = RtcClient.getAgentEnabled();
         if ((window as any)._debug_mode) {
           logger.debug('handleRoomBinaryMessageReceived', data);
         }
-        if (isAudioEnable) {
+        if (msg && user) {
           dispatch(setHistoryMsg({ text: msg, user, paragraph, definite }));
         }
       }

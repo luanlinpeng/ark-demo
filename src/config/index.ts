@@ -13,6 +13,14 @@ export const UserAgreement = 'https://www.volcengine.com/docs/6348/128955';
  */
 export const AIGC_PROXY_HOST = `http://${window.location.hostname}:3001`;
 
+export const RTC_DIRECT_CONFIG = {
+  app_id: '6a60b86f7aed8501772ba442',
+  room_id: 'room1',
+  user_id: 'user1',
+  token:
+    '0016a60b86f7aed8501772ba442OgBiGz6kVQRialWRiWoFAHJvb20xBQB1c2VyMQUAAABVkYlqAQBVkYlqAgBVkYlqAwBVkYlqBABVkYlqIABtYUy3TkmBdIAjxlNiNuy75CbrBYgkf7iIs5MxKv8gEw==',
+} as const;
+
 export interface IScene {
   icon: string;
   name: string;

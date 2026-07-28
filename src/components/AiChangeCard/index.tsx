@@ -13,7 +13,7 @@ import style from './index.module.less';
 function AIChangeCard() {
   const { scene, sceneConfigMap } = useSelector((state: RootState) => state.room);
   const dispatch = useDispatch();
-  const { icon, isVision } = useScene();
+  const { isVision } = useScene();
   const Scenes = Object.keys(sceneConfigMap).map(key => sceneConfigMap[key]);
 
   const handleChecked = (checkedScene: string) => {
@@ -23,7 +23,7 @@ function AIChangeCard() {
   return (
     <div className={style.card}>
       <div className={style.avatar}>
-        <img id="avatar-card" src={icon} alt="Avatar" />
+        <img id="avatar-card" src="https://ark-project.tos-cn-beijing.volces.com/images/view.jpeg" alt="Avatar" />
       </div>
       <div className={style.title}>
         <div>Hi，欢迎体验实时对话式 AI</div>

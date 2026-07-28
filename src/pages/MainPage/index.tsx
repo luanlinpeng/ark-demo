@@ -9,10 +9,9 @@ import Header from '@/components/Header';
 import ResizeWrapper from '@/components/ResizeWrapper';
 import Menu from './Menu';
 import { useIsMobile } from '@/utils/utils';
-import Apis from '@/app/index';
 import MainArea from './MainArea';
 import { ABORT_VISIBILITY_CHANGE, useLeave } from '@/lib/useCommon';
-import { RTCConfig, SceneConfig, updateRTCConfig, updateScene, updateSceneConfig } from '@/store/slices/room';
+import { updateScene, updateSceneConfig } from '@/store/slices/room';
 import styles from './index.module.less';
 
 export default function () {
@@ -20,30 +19,23 @@ export default function () {
   const leaveRoom = useLeave();
   const dispatch = useDispatch();
 
-  const getScenes = async () => {
-    const { scenes }: {
-      scenes: {
-        rtc: RTCConfig;
-        scene: SceneConfig;
-      }[];
-    } = await Apis.Basic.getScenes();
-    dispatch(updateScene(scenes[0].scene.id));
-    dispatch(updateSceneConfig(
-      scenes.reduce<Record<string, SceneConfig>>((prev, cur) => {
-        prev[cur.scene.id] = cur.scene;
-        return prev;
-      }, {})
-    ));
-    dispatch(updateRTCConfig(
-      scenes.reduce<Record<string, RTCConfig>>((prev, cur) => {
-        prev[cur.scene.id] = cur.rtc;
-        return prev;
-      }, {})
-    ));
-  }
-
   useEffect(() => {
-    getScenes();
+    const sceneId = 'Custom';
+    dispatch(updateScene(sceneId));
+    dispatch(
+      updateSceneConfig({
+        [sceneId]: {
+          id: sceneId,
+          name: '李小白',
+          botName: 'agent1',
+          isVision: false,
+          isScreenMode: false,
+          isInterruptMode: true,
+          isAvatarScene: false,
+          avatarBgUrl: '',
+        },
+      })
+    );
     const isOriginalDemo = window.location.host.startsWith('localhost');
     const handler = () => {
       if (

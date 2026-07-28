@@ -51,6 +51,13 @@ app.use(async ctx => {
       switch(Action) {
         case 'StartVoiceChat':
           body = VoiceChat;
+          console.log('[proxy] StartVoiceChat body', {
+            sceneId: SceneID,
+            appId: VoiceChat?.AppId,
+            roomId: VoiceChat?.RoomId,
+            taskId: VoiceChat?.TaskId,
+            targetUserId: VoiceChat?.AgentConfig?.TargetUserId,
+          });
           break;
         case 'StopVoiceChat':
           const { AppId, RoomId, TaskId } = VoiceChat;
@@ -60,6 +67,7 @@ app.use(async ctx => {
           body = {
             AppId, RoomId, TaskId
           };
+          console.log('[proxy] StopVoiceChat body', { sceneId: SceneID, AppId, RoomId, TaskId });
           break;
         default:
           break;
@@ -81,14 +89,24 @@ app.use(async ctx => {
       };
       const signer = new Signer(openApiRequestData, "rtc");
       signer.addAuthorization(AccountConfig);
-      
       /** 参考 https://www.volcengine.com/docs/6348/69828 可获取更多 OpenAPI 的信息 */
-      const result = await fetch(`https://rtc.volcengineapi.com?Action=${Action}&Version=${Version}`, {
+
+      const signedHeaders = openApiRequestData.headers;
+      const response = await fetch(`https://rtc.volcengineapi.com?Action=${Action}&Version=${Version}`, {
         method: 'POST',
-        headers: openApiRequestData.headers,
+        headers: signedHeaders,
         body: JSON.stringify(body),
       });
-      return result.json();
+
+      const result = await response.json();
+      if (!response.ok) {
+        console.error('[proxy] OpenAPI error', {
+          action: Action,
+          status: response.status,
+          result,
+        });
+      }
+      return result;
     }
   });
 
@@ -110,6 +128,15 @@ app.use(async ctx => {
           key.addPrivilege(Privileges.PrivPublishStream, 0);
           key.expireTime(Math.floor(new Date() / 1000) + (24 * 3600));
           RTCConfig.Token = key.serialize();
+
+          console.log('[getScenes] token generated', {
+            scene,
+            appId: RTCConfig.AppId,
+            roomId: RTCConfig.RoomId,
+            userId: RTCConfig.UserId,
+            tokenPrefix: String(RTCConfig.Token).slice(0, 16),
+            tokenLength: String(RTCConfig.Token).length,
+          });
         }
         SceneConfig.id = scene;
         SceneConfig.botName = VoiceChat?.AgentConfig?.UserId;

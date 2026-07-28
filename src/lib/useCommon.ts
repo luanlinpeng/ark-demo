@@ -26,6 +26,7 @@ import {
   setDevicePermissions,
 } from '@/store/slices/device';
 import logger from '@/utils/logger';
+import { RTC_DIRECT_CONFIG } from '@/config';
 
 export const ABORT_VISIBILITY_CHANGE = 'abortVisibilityChange';
 export interface FormProps {
@@ -167,25 +168,12 @@ export const useJoin = (): [
   () => Promise<void | boolean>
 ] => {
   const devicePermissions = useSelector((state: RootState) => state.device.devicePermissions);
-  const room = useSelector((state: RootState) => state.room);
 
   const dispatch = useDispatch();
 
-  const { id } = useScene();
   const { switchMic } = useDeviceState();
   const [joining, setJoining] = useState(false);
   const listeners = useRtcListeners();
-
-  const handleAIGCModeStart = async () => {
-    if (room.isAIGCEnable) {
-      await RtcClient.stopAgent(id);
-      dispatch(clearCurrentMsg());
-      await RtcClient.startAgent(id);
-    } else {
-      await RtcClient.startAgent(id);
-    }
-    dispatch(updateAIGCState({ isAIGCEnable: true }));
-  };
 
   async function disPatchJoin(): Promise<boolean | undefined> {
     if (joining) {
@@ -202,6 +190,8 @@ export const useJoin = (): [
     }
 
     setJoining(true);
+
+    RtcClient.basicInfo = { ...RTC_DIRECT_CONFIG };
 
     /** 1. Create RTC Engine */
     await RtcClient.createEngine();
@@ -243,8 +233,6 @@ export const useJoin = (): [
         logger.debug('No permission for mic');
       }
     }
-
-    handleAIGCModeStart();
   }
 
   return [joining, disPatchJoin];

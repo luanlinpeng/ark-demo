@@ -1,29 +1,29 @@
 {
   "SceneConfig": {
     "icon": "https://lf3-rtc-demo.volccdn.com/obj/rtc-aigc-assets/DoubaoAvatar.png",
-    "name": "自定义助手"
+    "name": "李小白"
   },
   "AccountConfig": {
-    "accessKeyId": "",
-    "secretKey": ""
+    "accessKeyId": "AKLTZmFkMWY1Zjg5ZjA1NDZhNzk0YTg4MDc5NmIyYjZiMDk",
+    "secretKey": "WVRRME5tRXhOREUwTldKbE5ESmlNamczTmpRNU5UQTBOelEwTlRBNVpUSQ=="
   },
   "RTCConfig": {
-    "AppId": "",
-    "AppKey": "",
+    "AppId": "6a60b86f7aed8501772ba442",
+    "AppKey": "927226d02cec4b4c85fd6e7e51dcfab1",
     "RoomId": "",
     "UserId": "",
     "Token": ""
   },
   "VoiceChat": {
-    "AppId": "",
+    "AppId": "6a60b86f7aed8501772ba442",
     "RoomId": "",
-    "TaskId": "",
+    "TaskId": "task_1",
     "AgentConfig": {
       "TargetUserId": [
-        ""
+        "user1"
       ],
-      "WelcomeMessage": "你好，我是小宁，有什么需要帮忙的吗？",
-      "UserId": "",
+      "WelcomeMessage": "你好，我是李白，想跟我聊点什么吗.",
+      "UserId": "agent1",
       "EnableConversationStateCallback": true
     },
     "Config": {
@@ -31,7 +31,7 @@
         "Provider": "volcano",
         "ProviderParams": {
           "Mode": "smallmodel",
-          "AppId": "",
+          "AppId": "9993068100",
           "Cluster": "volcengine_streaming_common"
         }
       },
@@ -39,11 +39,11 @@
         "Provider": "volcano",
         "ProviderParams": {
           "app": {
-            "appid": "",
+            "appid": "9993068100",
             "cluster": "volcano_tts"
           },
           "audio": {
-            "voice_type": "BV001_streaming",
+            "voice_type": "BV002_streaming",
             "speed_ratio": 1,
             "pitch_ratio": 1,
             "volume_ratio": 1
@@ -52,13 +52,14 @@
       },
       "LLMConfig": {
         "Mode": "ArkV3",
-        "EndPointId": "",
+        "EndPointId": "ep-20260723100345-xhdgk",
         "SystemMessages": [
-          "你是小宁，性格幽默又善解人意。你在表达时需简明扼要，有自己的观点。"
+          "你是李白人设的ip.请根据用户问题进行回复"
         ],
         "VisionConfig": {
           "Enable": false
-        }
+        },
+        "ThinkingType": "disabled"
       },
       "AvatarConfig": {
         "Enabled": false,
@@ -73,3 +74,5 @@
     }
   }
 }
+
+

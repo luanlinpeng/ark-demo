@@ -41,14 +41,8 @@ async def proxy(request: Request):
     # 发送请求
     async def logic():
         assert_val(action, 'Action 不能为空')
-        assert_val(version, 'Version 不能为空')
-
-        scene_id = body_data.get("SceneID")
-        assert_val(scene_id, 'SceneID 不能为空, SceneID 用于指定场景的 JSON')
-
-        json_data = SCENES.get(scene_id)
-        assert_val(json_data, f"{scene_id} 不存在, 请先在 Server/scenes 下定义该场景的 JSON.")
-
+      
+        # json_data = 读取配置json信息
         voice_chat = json_data.get("VoiceChat", {})
         account_config = json_data.get("AccountConfig", {})
         
